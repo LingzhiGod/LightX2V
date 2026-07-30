@@ -265,6 +265,8 @@ class LTX2TransformerInfer(BaseTransformerInfer):
             if self.apply_gated_attention:
                 gate_logits = attn_phase.to_gate_logits.apply(q_in)
                 gates = 2.0 * torch.sigmoid(gate_logits)
+                if use_tp:
+                    gates = gates.chunk(self.tp_size, dim=-1)[self.tp_rank]
                 out = out * gates.unsqueeze(-1)
             out = out.reshape(seq_len_bypass, num_heads_effective * head_dim)
             return attn_phase.to_out.apply(out)
@@ -338,6 +340,8 @@ class LTX2TransformerInfer(BaseTransformerInfer):
         if self.apply_gated_attention:
             gate_logits = attn_phase.to_gate_logits.apply(q_in)
             gates = 2.0 * torch.sigmoid(gate_logits)
+            if use_tp:
+                gates = gates.chunk(self.tp_size, dim=-1)[self.tp_rank]
             out = out.view(seq_len, num_heads_effective, head_dim)
             out = out * gates.unsqueeze(-1)
             out = out.reshape(seq_len, num_heads_effective * head_dim)

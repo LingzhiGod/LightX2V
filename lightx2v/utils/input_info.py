@@ -292,6 +292,14 @@ class I2AVInputInfo:
     latent_shape: list = field(default_factory=list)
     target_shape: list = field(default_factory=list)
     target_video_length: int = field(default_factory=int)
+    # Licon MSR uses a pseudo-video as frozen reference tokens. These fields
+    # are internal worker inputs and are not ordinary first-frame conditioning.
+    msr_mode: bool = False
+    msr_subject_paths: list[str] = field(default_factory=list)
+    msr_background_path: str = field(default_factory=str)
+    msr_reference_frame_count: int = 33
+    msr_reference_strength: float = 1.0
+    msr_reference_downscale_factor: float = 1.0
 
 
 @dataclass

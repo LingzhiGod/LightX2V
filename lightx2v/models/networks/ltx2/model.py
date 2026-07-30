@@ -237,8 +237,12 @@ class LTX2Model(BaseTransformerModel):
                                 # Copy to my own buffer
                                 distributed_weight_dict[key].copy_(weight_dict[rank_key], non_blocking=True)
                             else:
-                                # Send to other ranks
-                                dist.send(weight_dict[rank_key].contiguous(), dst=rank_idx, group=self.tp_group)
+                                # MCCL/NCCL cannot send CPU tensors. The TP loader
+                                # intentionally stages checkpoint slices on CPU, so
+                                # move only the current slice to the accelerator.
+                                send_tensor = weight_dict[rank_key].contiguous().to(device)
+                                dist.send(send_tensor, dst=rank_idx, group=self.tp_group)
+                                del send_tensor
                 else:
                     # Other ranks: receive from rank 0
                     dist.recv(distributed_weight_dict[key], src=global_src_rank, group=self.tp_group)

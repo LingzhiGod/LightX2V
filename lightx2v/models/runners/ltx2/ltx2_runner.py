@@ -1,6 +1,7 @@
 import os
 import time
 from math import gcd as _gcd
+from pathlib import Path
 
 import torch
 import torch.distributed as dist
@@ -10,6 +11,7 @@ from lightx2v.models.input_encoders.hf.ltx2.model import LTX2TextEncoder
 from lightx2v.models.networks.lora_adapter import LoraAdapter
 from lightx2v.models.networks.ltx2.model import LTX2ARModel, LTX2Model
 from lightx2v.models.runners.default_runner import DefaultRunner
+from lightx2v.models.runners.ltx2.lightx2v_msr import build_reference_frames
 from lightx2v.models.schedulers.ltx2.scheduler import LTX2ARScheduler, LTX2Scheduler, LatentState
 from lightx2v.models.video_encoders.hf.ltx2.audio_vae.audio_vae import encode_audio
 from lightx2v.models.video_encoders.hf.ltx2.audio_vae.ops import Audio
@@ -29,6 +31,28 @@ torch_device_module = getattr(torch, AI_DEVICE)
 
 def _ltx2_parse_image_paths(image_path: str) -> list[str]:
     return [p.strip() for p in image_path.split(",") if p.strip()]
+
+
+def _ltx2_validate_msr_paths(subject_paths, background_path) -> tuple[list[str], str]:
+    root = Path(
+        os.environ.get(
+            "LIGHTX2V_MSR_CACHE_ROOT",
+            "/tmp/lightx2v-gateway/msr-inputs",
+        )
+    ).resolve()
+    raw_paths = [*(subject_paths or []), background_path]
+    if not 1 <= len(subject_paths or []) <= 4 or not background_path:
+        raise ValueError("msr_mode requires one to four subjects and a background")
+
+    resolved_paths = []
+    for raw_path in raw_paths:
+        path = Path(raw_path).resolve(strict=True)
+        if root != path and root not in path.parents:
+            raise ValueError(f"MSR reference path is outside cache root: {path}")
+        if path.suffix.lower() != ".png":
+            raise ValueError(f"MSR reference path must be a PNG: {path}")
+        resolved_paths.append(str(path))
+    return resolved_paths[:-1], resolved_paths[-1]
 
 
 def _ltx2_audio_to_stereo(audio: Audio) -> Audio:
@@ -400,6 +424,8 @@ class LTX2Runner(DefaultRunner):
 
     @ProfilingContext4DebugL2("Run Encoders")
     def _run_input_encoder_local_i2av(self):
+        if getattr(self.input_info, "msr_mode", False):
+            return self._run_input_encoder_local_msr()
         self._clear_ltx2_reference_audio_state()
         self._clear_ltx2_reference_video_state()
         self._normalize_i2av_input_fields()
@@ -411,6 +437,93 @@ class LTX2Runner(DefaultRunner):
         return {
             "text_encoder_output": text_encoder_output,
         }
+
+    def _run_input_encoder_local_msr(self):
+        self._clear_ltx2_reference_audio_state()
+        self._clear_ltx2_reference_video_state()
+        self.input_info.video_latent_shape, self.input_info.audio_latent_shape = self.get_latent_shape_with_target_hw()
+
+        frame_count = int(self.input_info.msr_reference_frame_count)
+        if frame_count not in (17, 25, 33, 41, 49, 57, 65):
+            raise ValueError("invalid MSR reference frame count")
+        target_video_length = int(
+            self.input_info.target_video_length
+            or self.config["target_video_length"]
+        )
+        if (target_video_length - 1) % 8:
+            raise ValueError("MSR target video length must be 8n+1")
+
+        subject_paths, background_path = _ltx2_validate_msr_paths(
+            self.input_info.msr_subject_paths,
+            self.input_info.msr_background_path,
+        )
+        reference_strength = max(
+            0.0,
+            min(1.0, float(self.input_info.msr_reference_strength)),
+        )
+        reference_downscale_factor = float(
+            self.input_info.msr_reference_downscale_factor
+        )
+        if reference_downscale_factor <= 0:
+            raise ValueError("MSR reference downscale factor must be positive")
+
+        target_height, target_width = self.input_info.target_shape
+        reference_height = max(
+            2,
+            int(round(target_height * reference_downscale_factor)),
+        )
+        reference_width = max(
+            2,
+            int(round(target_width * reference_downscale_factor)),
+        )
+        reference_height -= reference_height % 2
+        reference_width -= reference_width % 2
+        reference_frames = build_reference_frames(
+            subject_paths=subject_paths,
+            background_path=background_path,
+            width=reference_width,
+            height=reference_height,
+            frame_count=frame_count,
+        )
+        reference_pixels = (
+            torch.from_numpy(reference_frames)
+            .permute(3, 0, 1, 2)
+            .unsqueeze(0)
+            .to(device=AI_DEVICE, dtype=GET_DTYPE())
+        )
+        reference_pixels = reference_pixels / 127.5 - 1.0
+
+        logger.info(
+            f"  ⏳ MSR VAE encode: subjects={len(subject_paths)}, "
+            f"reference_frames={frame_count}, target_frames={target_video_length}, "
+            f"pixels={tuple(reference_pixels.shape)}, "
+            f"LoRA=LTX-2.3-Licon-MSR-V2.safetensors"
+        )
+        started_at = time.perf_counter()
+        with torch.no_grad():
+            reference_latent = self.video_vae.encode(reference_pixels)
+        if reference_latent.dim() == 5:
+            reference_latent = reference_latent.squeeze(0)
+
+        text_encoder_output = self.run_text_encoder(self.input_info)
+        self.video_denoise_mask = None
+        self.initial_video_latent = None
+        self._i2av_guiding_keyframe_meta = None
+        self._i2av_first_frame_meta = None
+        self._ref_video_latent = (
+            reference_latent,
+            reference_strength,
+            reference_downscale_factor,
+        )
+        logger.info(
+            f"  ✓ MSR reference latent ready in "
+            f"{time.perf_counter() - started_at:.1f}s: "
+            f"shape={tuple(reference_latent.shape)}, "
+            f"strength={reference_strength}, "
+            f"ref_downscale_factor={reference_downscale_factor}"
+        )
+        self.maybe_empty_cache()
+        return {"text_encoder_output": text_encoder_output}
 
     def _clear_ltx2_reference_video_state(self):
         """Avoid leaking reference-video latents into non-v2av runs on a reused runner,
@@ -1020,6 +1133,20 @@ class LTX2Runner(DefaultRunner):
             prepare_kwargs["reference_video_latent"] = ref_video_latent
 
         self.model.scheduler.prepare(**prepare_kwargs)
+        if ref_video_latent is not None:
+            scheduler = self.model.scheduler
+            main_tokens = int(
+                getattr(
+                    scheduler,
+                    "_video_main_num_tokens",
+                    scheduler.video_latent_state.latent.shape[0],
+                )
+            )
+            total_tokens = int(scheduler.video_latent_state.latent.shape[0])
+            logger.info(
+                f"  ✓ MSR/reference tokens appended: main={main_tokens}, "
+                f"reference={total_tokens - main_tokens}, total={total_tokens}"
+            )
 
     def init_run(self):
         self.gen_video_final = None

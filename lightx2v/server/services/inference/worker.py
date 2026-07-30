@@ -98,6 +98,13 @@ class TorchrunInferenceWorker:
                 else:
                     logger.warning(f"Target FPS {target_fps} is set, but video frame interpolation is not configured")
 
+            task_data.setdefault("msr_mode", False)
+            task_data.setdefault("msr_subject_paths", [])
+            task_data.setdefault("msr_background_path", "")
+            task_data.setdefault("msr_reference_frame_count", 33)
+            task_data.setdefault("msr_reference_strength", 1.0)
+            task_data.setdefault("msr_reference_downscale_factor", 1.0)
+
             if self.runner.config.get("model_cls") == "sensenova_vision":
                 # SenseNova reuses one loaded runner across heterogeneous tasks.
                 # A fresh, lightweight InputInfo prevents mode/output fields from
@@ -106,8 +113,9 @@ class TorchrunInferenceWorker:
             update_input_info_from_dict(self.input_info, task_data)
 
             self.runner.set_reuse(reuse)
-            self.runner.set_config(task_data)
-            pipeline_return = self.runner.run_pipeline(self.input_info)
+            with torch.inference_mode():
+                self.runner.set_config(task_data)
+                pipeline_return = self.runner.run_pipeline(self.input_info)
 
             await asyncio.sleep(0)
 

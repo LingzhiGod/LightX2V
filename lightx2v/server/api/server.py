@@ -12,6 +12,7 @@ from starlette.responses import RedirectResponse
 from ..metrics import monitor_cli
 from ..services import DistributedInferenceService
 from ..task_manager import TaskStatus, task_manager
+from .auth import ApiKeyMiddleware
 from .deps import ServiceContainer, get_services
 from .router import create_api_router
 
@@ -29,6 +30,8 @@ class ApiServer:
         self._setup_routes()
 
     def _setup_routes(self):
+        self.app.add_middleware(ApiKeyMiddleware)
+
         @self.app.middleware("http")
         async def metrics_middleware(request, call_next):
             start_time = time.monotonic()

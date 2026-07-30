@@ -50,6 +50,8 @@ async def create_video_task_form(
     num_fragments: int = Form(default=1),
     infer_steps: int = Form(default=5),
     target_video_length: int = Form(default=81),
+    image_strength: float = Form(default=1.0),
+    image_frame_idx: str = Form(default=""),
     seed: int = Form(default=42),
     audio_file: UploadFile = File(None),
     video_duration: int = Form(default=5),
@@ -83,6 +85,17 @@ async def create_video_task_form(
     if audio_file and audio_file.filename:
         audio_path = await save_file_async(audio_file, services.file_service.input_audio_dir)
 
+    try:
+        parsed_image_frame_idx = (
+            [int(value.strip()) for value in image_frame_idx.split(",") if value.strip()]
+            or None
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="image_frame_idx must be a comma-separated list of integers",
+        ) from exc
+
     message = VideoTaskRequest(
         prompt=prompt,
         use_prompt_enhancer=use_prompt_enhancer,
@@ -93,6 +106,8 @@ async def create_video_task_form(
         save_result_path=save_result_path,
         infer_steps=infer_steps,
         target_video_length=target_video_length,
+        image_strength=image_strength,
+        image_frame_idx=parsed_image_frame_idx,
         seed=seed,
         audio_path=audio_path,
         video_duration=video_duration,

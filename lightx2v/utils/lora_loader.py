@@ -344,6 +344,7 @@ class LoRALoader:
         lora_weights: Dict[str, torch.Tensor],
         alpha: float = None,
         strength: float = 1.0,
+        merge_device: Optional[torch.device] = None,
     ) -> int:
         """
         Apply LoRA weights to model weights.
@@ -353,6 +354,8 @@ class LoRALoader:
             lora_weights: The LoRA weights dictionary
             alpha: Global alpha scaling factor
             strength: Additional strength factor for LoRA deltas
+            merge_device: Optional scratch device for matrix multiplication.
+                The merged weights remain on their original device.
 
         Returns:
             Number of LoRA weights successfully applied
@@ -381,8 +384,9 @@ class LoRALoader:
                 used_lora_keys.add(pair_info["mid_key"])
 
             try:
-                lora_up = lora_weights[up_key].to(param.device, param.dtype)
-                lora_down = lora_weights[down_key].to(param.device, param.dtype)
+                compute_device = merge_device or param.device
+                lora_up = lora_weights[up_key].to(compute_device, param.dtype)
+                lora_down = lora_weights[down_key].to(compute_device, param.dtype)
 
                 # Get LoRA-specific alpha if available, otherwise use global alpha
                 # Apply LoRA: W' = W + (alpha/rank) * B @ A
@@ -399,7 +403,8 @@ class LoRALoader:
                     if strength is not None:
                         lora_delta = lora_delta * float(strength)
 
-                    param.data += lora_delta
+                    param.data.add_(lora_delta.to(param.device))
+                    del lora_delta, lora_up, lora_down
                     applied_count += 1
                 else:
                     logger.warning(f"Unexpected LoRA shape for {model_key}: down={lora_down.shape}, up={lora_up.shape}")
@@ -421,11 +426,14 @@ class LoRALoader:
             used_lora_keys.add(diff_key)
 
             try:
-                lora_diff = lora_weights[diff_key].to(param.device, param.dtype)
+                compute_device = merge_device or param.device
+                lora_diff = lora_weights[diff_key].to(compute_device, param.dtype)
+                lora_diff = lora_diff.to(param.device)
                 if alpha is not None:
-                    param.data += lora_diff * alpha * (float(strength) if strength is not None else 1.0)
+                    param.data.add_(lora_diff, alpha=alpha * (float(strength) if strength is not None else 1.0))
                 else:
-                    param.data += lora_diff * (float(strength) if strength is not None else 1.0)
+                    param.data.add_(lora_diff, alpha=float(strength) if strength is not None else 1.0)
+                del lora_diff
                 applied_count += 1
             except Exception as e:
                 logger.warning(f"Failed to apply LoRA diff for {model_key}: {e}")

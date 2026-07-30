@@ -76,12 +76,35 @@ class BaseTaskRequest(DisaggOverrideRequest):
 class VideoTaskRequest(BaseTaskRequest):
     num_fragments: int = Field(1, description="Number of fragments")
     target_video_length: int = Field(81, description="Target video length")
+    image_strength: float = Field(
+        1.0,
+        ge=0.0,
+        le=1.0,
+        description="LTX-2 image conditioning strength; 1.0 preserves the image most",
+    )
+    image_frame_idx: Optional[list[int]] = Field(
+        None,
+        description="Pixel frame indices for image conditioning",
+    )
     video_path: str = Field("", description="Input video path (for SR/V2V-like tasks)")
     audio_path: str = Field("", description="Input audio path (Wan-Audio)")
     video_duration: int = Field(5, description="Video duration (Wan-Audio)")
     talk_objects: Optional[list[TalkObject]] = Field(None, description="Talk objects (Wan-Audio)")
     target_fps: Optional[int] = Field(16, description="Target FPS for video frame interpolation (overrides config)")
     resize_mode: Optional[str] = Field("adaptive", description="Resize mode (adaptive, keep_ratio_fixed_area, fixed_min_area, fixed_max_area, fixed_shape, fixed_min_side)")
+    msr_mode: bool = False
+    msr_subject_paths: list[str] = Field(default_factory=list)
+    msr_background_path: str = ""
+    msr_reference_frame_count: int = 33
+    msr_reference_strength: float = Field(
+        1.0,
+        ge=0.0,
+        le=1.0,
+    )
+    msr_reference_downscale_factor: float = Field(
+        1.0,
+        gt=0.0,
+    )
 
 
 class ImageTaskRequest(BaseTaskRequest):
