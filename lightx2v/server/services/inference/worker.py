@@ -25,6 +25,7 @@ class TorchrunInferenceWorker:
         self.lora_dir = None
         self.current_lora_name = None
         self.current_lora_strength = None
+        self.default_task = None
 
     def init(self, args) -> bool:
         try:
@@ -57,6 +58,7 @@ class TorchrunInferenceWorker:
             self.runner = init_runner(config)
             logger.info(f"Rank {self.rank}/{self.world_size - 1} initialization completed")
 
+            self.default_task = args.task
             self.input_info = init_empty_input_info(args.task)
 
             return True
@@ -86,7 +88,22 @@ class TorchrunInferenceWorker:
             if self.lora_dir:
                 self.switch_lora(lora_name, lora_strength)
 
-            task_data["task"] = self.runner.config["task"]
+            if self.runner.config.get("model_cls") == "minimax_h3":
+                requested_task = task_data.get("task") or self.default_task
+                supported_tasks = {"t2av", "i2av", "l2av", "fl2av", "ref2av"}
+                if requested_task not in supported_tasks:
+                    raise ValueError(f"MiniMax-H3 does not support task {requested_task!r}")
+                loaded_partition = getattr(self.runner, "loaded_transformer_partition", "transformer")
+                requested_partition = "transformer_ref" if requested_task == "ref2av" else "transformer"
+                if requested_partition != loaded_partition:
+                    raise ValueError(
+                        f"MiniMax-H3 worker loaded {loaded_partition!r}; task {requested_task!r} "
+                        f"requires {requested_partition!r}"
+                    )
+                self.input_info = init_empty_input_info(requested_task)
+                task_data["task"] = requested_task
+            else:
+                task_data["task"] = self.runner.config["task"]
             task_data["return_result_tensor"] = bool(task_data.get("return_result_tensor", False))
             task_data["negative_prompt"] = task_data.get("negative_prompt", "")
 

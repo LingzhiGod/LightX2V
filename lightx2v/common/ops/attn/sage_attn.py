@@ -38,6 +38,11 @@ else:
         sageattn = None
 
 
+def _sage_output_only(result):
+    """Normalize vendor SageAttention APIs that optionally return (output, lse)."""
+    return result[0] if isinstance(result, tuple) else result
+
+
 if magi_register_custom_op is not None and sageattn is not None:
 
     @magi_register_custom_op(
@@ -46,7 +51,7 @@ if magi_register_custom_op is not None and sageattn is not None:
         is_subgraph_boundary=True,
     )
     def _sage_attn2(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-        return sageattn(q, k, v, tensor_layout="NHD")
+        return _sage_output_only(sageattn(q, k, v, tensor_layout="NHD"))
 
 
 try:
@@ -99,7 +104,7 @@ class SageAttn2Weight(AttnWeightTemplate):
         if magi_register_custom_op is not None and sageattn is not None:
             x = torch.ops.lightx2v.sage_attn2(q, k, v).view(bs * max_seqlen_q, -1)
         else:
-            x = sageattn(q, k, v, tensor_layout="NHD").view(bs * max_seqlen_q, -1)
+            x = _sage_output_only(sageattn(q, k, v, tensor_layout="NHD")).view(bs * max_seqlen_q, -1)
         return x
 
     def apply_with_lse(self, q, k, v, softmax_scale=None):

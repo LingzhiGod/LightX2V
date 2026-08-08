@@ -74,6 +74,7 @@ class BaseTaskRequest(DisaggOverrideRequest):
 
 
 class VideoTaskRequest(BaseTaskRequest):
+    task: str = Field("", description="Optional per-request video generation task")
     num_fragments: int = Field(1, description="Number of fragments")
     target_video_length: int = Field(81, description="Target video length")
     image_strength: float = Field(
